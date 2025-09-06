@@ -23,7 +23,12 @@ import {
     map,
     scan,
     switchMap,
+    mergeMap,
     take,
+    from,
+    timer,
+    pipe,
+    merge,
 } from "rxjs";
 import { fromFetch } from "rxjs/fetch";
 
@@ -41,7 +46,9 @@ const Birb = {
 
 const Constants = {
     PIPE_WIDTH: 50,
-    TICK_RATE_MS: 500, // Might need to change this!
+    TICK_RATE_MS: 50, // Might need to change this!
+    INITIAL_X: 150,
+    PIPE_VELOCITY: 10,
 } as const;
 
 // User input
@@ -50,11 +57,26 @@ type Key = "Space";
 
 // State processing
 
+// object to store data about each pipe:
+type Pipe = Readonly<{
+    id: string;
+    gap_y: number;
+    gap_height: number;
+    time: number;
+    x: number;
+}>;
+
 type State = Readonly<{
+    time: number;
+    pipes: ReadonlyArray<Pipe>;
+    pipeCount: number;
     gameEnd: boolean;
 }>;
 
 const initialState: State = {
+    time: 0,
+    pipes: [],
+    pipeCount: 0,
     gameEnd: false,
 };
 
@@ -64,7 +86,15 @@ const initialState: State = {
  * @param s Current state
  * @returns Updated state
  */
-const tick = (s: State) => s;
+const tick = (s: State): State => ({
+    time: s.time + Constants.TICK_RATE_MS,
+    pipes: s.pipes.map(aPipe => ({
+        ...aPipe,
+        x: aPipe.x - Constants.PIPE_VELOCITY,
+    })),
+    pipeCount: s.pipeCount,
+    gameEnd: false,
+});
 
 // Rendering (side effects)
 
@@ -147,44 +177,104 @@ const render = (): ((s: State) => void) => {
         });
         svg.appendChild(birdImg);
 
-        // Draw a static pipe as a demonstration
-        const pipeGapY = 200; // vertical center of the gap
-        const pipeGapHeight = 100;
+        // each of the pipes are rendered:
+        s.pipes.forEach(aPipe => {
+            // functions to create pipe views:
+            const createPipeTopView = () => {
+                const pipeTop = createSvgElement(svg.namespaceURI, "rect", {
+                    x: `${aPipe.x}`,
+                    y: "0",
+                    width: `${Constants.PIPE_WIDTH}`,
+                    height: `${Viewport.CANVAS_HEIGHT * (aPipe.gap_y - aPipe.gap_height / 2)}`,
+                    fill: "green",
+                });
+                pipeTop.setAttribute("id", `${aPipe.id}top`);
+                svg.appendChild(pipeTop);
+                return pipeTop;
+            };
 
-        // Top pipe
-        const pipeTop = createSvgElement(svg.namespaceURI, "rect", {
-            x: "150",
-            y: "0",
-            width: `${Constants.PIPE_WIDTH}`,
-            height: `${pipeGapY - pipeGapHeight / 2}`,
-            fill: "green",
+            const createPipeBottomView = () => {
+                const pipeBottom = createSvgElement(svg.namespaceURI, "rect", {
+                    x: `${aPipe.x}`,
+                    y: `${Viewport.CANVAS_HEIGHT * (aPipe.gap_y + aPipe.gap_height / 2)}`,
+                    width: `${Constants.PIPE_WIDTH}`,
+                    height: `${Viewport.CANVAS_HEIGHT - Viewport.CANVAS_HEIGHT * (aPipe.gap_y + aPipe.gap_height / 2)}`,
+                    fill: "green",
+                });
+                pipeBottom.setAttribute("id", `${aPipe.id}bottom`);
+                svg.appendChild(pipeBottom);
+                return pipeBottom;
+            };
+
+            // either update an existing pipe object or create a new one using the functions above
+            const pipeTop =
+                document.getElementById(`${aPipe.id}top`) ||
+                createPipeTopView();
+            pipeTop.setAttribute("x", `${aPipe.x}`);
+
+            const pipeBottom =
+                document.getElementById(`${aPipe.id}bottom`) ||
+                createPipeBottomView();
+            pipeBottom.setAttribute("x", `${aPipe.x}`);
         });
-
-        // Bottom pipe
-        const pipeBottom = createSvgElement(svg.namespaceURI, "rect", {
-            x: "150",
-            y: `${pipeGapY + pipeGapHeight / 2}`,
-            width: `${Constants.PIPE_WIDTH}`,
-            height: `${Viewport.CANVAS_HEIGHT - (pipeGapY + pipeGapHeight / 2)}`,
-            fill: "green",
-        });
-
-        svg.appendChild(pipeTop);
-        svg.appendChild(pipeBottom);
     };
 };
 
 export const state$ = (csvContents: string): Observable<State> => {
+    // parse CSV
+    const allPipes = csvContents
+        .trim()
+        .split("\n")
+        .slice(1) // skip the heading row
+        .map(line => {
+            const [gap_y, gap_height, time] = line.split(",");
+            return {
+                gap_y: Number(gap_y),
+                gap_height: Number(gap_height),
+                time: Number(time),
+                x: Viewport.CANVAS_WIDTH,
+            };
+        });
+
     /** User input */
 
     const key$ = fromEvent<KeyboardEvent>(document, "keypress");
     const fromKey = (keyCode: Key) =>
         key$.pipe(filter(({ code }) => code === keyCode));
 
-    /** Determines the rate of time steps */
-    const tick$ = interval(Constants.TICK_RATE_MS);
+    // /** Determines the rate of time steps */
+    // const tick$ = interval(Constants.TICK_RATE_MS);
 
-    return tick$.pipe(scan((s: State) => ({ gameEnd: false }), initialState));
+    // return tick$.pipe(scan((s: State) => tick(s), initialState));
+
+    const tick$ = interval(Constants.TICK_RATE_MS).pipe(
+        map(
+            () =>
+                (s: State): State =>
+                    tick(s),
+        ), // turn each number into a reducer
+    );
+
+    /** Pipe spawn reducer stream */
+    const spawn$ = from(allPipes).pipe(
+        mergeMap(aPipe =>
+            timer(aPipe.time * 1000).pipe(
+                map(() => (s: State): State => {
+                    const newPipe = { ...aPipe, id: `pipe${s.pipeCount}` };
+                    return {
+                        ...s,
+                        pipes: [...s.pipes, newPipe], // append this pipe
+                        pipeCount: s.pipeCount + 1,
+                    };
+                }),
+            ),
+        ),
+    );
+
+    /** Merge both reducer streams into one */
+    return merge(tick$, spawn$).pipe(
+        scan((s, reducer) => reducer(s), initialState),
+    );
 };
 
 // The following simply runs your main function on window load.  Make sure to leave it in place.
