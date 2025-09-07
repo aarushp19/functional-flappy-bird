@@ -38,6 +38,7 @@ const Viewport = {
     CANVAS_WIDTH: 600,
     CANVAS_HEIGHT: 400,
     CANVAS_FAR_LEFT: 0,
+    CANVAS_TOP: 0,
 } as const;
 
 const Birb = {
@@ -52,6 +53,7 @@ const Constants = {
     GRAVITY: 5,
     JUMP_VELOCITY: -15,
     BIRD_X_COORD: Viewport.CANVAS_WIDTH * 0.3 - Birb.WIDTH / 2,
+    NUM_LIVES: 3,
 } as const;
 
 // Lazy sequence of random numbers
@@ -117,6 +119,8 @@ type State = Readonly<{
     pipesCollided: ReadonlyArray<string>;
     pipeCount: number;
     bird: Bird;
+    lives: number;
+    score: number;
     rng: LazySequence<number>;
     gameEnd: boolean;
 }>;
@@ -134,7 +138,9 @@ const initialState: State = {
     pipesCollided: [],
     pipeCount: 0,
     bird: initialBird,
-    rng: rngSequence(123),
+    lives: Constants.NUM_LIVES,
+    score: 0,
+    rng: rngSequence(1234),
     gameEnd: false,
 };
 
@@ -170,7 +176,7 @@ const getBottomCollidingPipes = (state: State): ReadonlyArray<Pipe> =>
         aPipe =>
             Math.abs(aPipe.x - Constants.BIRD_X_COORD) <
                 0.5 * (Constants.PIPE_WIDTH + Birb.WIDTH) &&
-            state.bird.y >
+            state.bird.y + 0.5 * Birb.HEIGHT >
                 Viewport.CANVAS_HEIGHT *
                     (aPipe.gap_y + 0.5 * aPipe.gap_height) &&
             !state.pipesCollided.includes(aPipe.id),
@@ -216,6 +222,7 @@ const handlePipeCollissions = (oldState: State): State => {
             pipesCollided: newPipesCollided,
             bird: newBird,
             rng: oldState.rng.next(),
+            lives: oldState.lives - 1,
         };
     } else if (topCollidingPipes.length >= 1) {
         // give bird random velocity downwwards
@@ -223,7 +230,7 @@ const handlePipeCollissions = (oldState: State): State => {
 
         const newBird = {
             ...oldState.bird,
-            velocity: rand * 30,
+            velocity: rand * 15,
         };
 
         // add ID of the collission to next states pipesCollided
@@ -236,6 +243,64 @@ const handlePipeCollissions = (oldState: State): State => {
             pipesCollided: newPipesCollided,
             bird: newBird,
             rng: oldState.rng.next(),
+            lives: oldState.lives - 1,
+        };
+    } else {
+        // update score if pipe behind bird but not collided with
+        const pipesDodged = oldState.pipes.filter(
+            aPipe =>
+                aPipe.x - Constants.BIRD_X_COORD <
+                    0.5 * (Constants.PIPE_WIDTH + Birb.WIDTH) &&
+                !oldState.pipesCollided.includes(aPipe.id) &&
+                !oldState.pipesPassed.includes(aPipe.id),
+        );
+
+        const totalPipesDodged = pipesDodged.reduce(sum => sum + 1, 0);
+
+        const dodgedIDs = pipesDodged.map(aPipe => aPipe.id);
+        const newPipesPassed = [...oldState.pipesPassed, ...dodgedIDs];
+
+        return {
+            ...oldState,
+            pipesPassed: newPipesPassed,
+            score: oldState.score + totalPipesDodged,
+        };
+    }
+};
+
+const handleCanvasCollissions = (oldState: State): State => {
+    // collisions with top of canvas
+    if (oldState.bird.y + Birb.HEIGHT < Viewport.CANVAS_TOP) {
+        // give bird random velocity downwards
+        const rand = oldState.rng.value;
+
+        const newBird = {
+            ...oldState.bird,
+            velocity: rand * 15,
+        };
+
+        return {
+            ...oldState,
+            bird: newBird,
+            rng: oldState.rng.next(),
+            lives: oldState.lives - 1,
+        };
+
+        // collissions with bottom of canvas
+    } else if (oldState.bird.y + Birb.HEIGHT > Viewport.CANVAS_HEIGHT) {
+        // give bird random velocity downwards
+        const rand = oldState.rng.value;
+
+        const newBird = {
+            ...oldState.bird,
+            velocity: rand * -30,
+        };
+
+        return {
+            ...oldState,
+            bird: newBird,
+            rng: oldState.rng.next(),
+            lives: oldState.lives - 1,
         };
     } else {
         return {
@@ -259,9 +324,12 @@ const tick = (s: State): State => {
         bird: birdTick(s.bird),
     };
 
-    const collisionsAdded = handlePipeCollissions(baseMovementApplied);
+    const pipeCollissionsAdded = handlePipeCollissions(baseMovementApplied);
 
-    return collisionsAdded;
+    const canvasCollissionsAdded =
+        handleCanvasCollissions(pipeCollissionsAdded);
+
+    return canvasCollissionsAdded;
 };
 
 // Rendering (side effects)
@@ -400,6 +468,10 @@ const render = (): ((s: State) => void) => {
             if (pipeTop) svg.removeChild(pipeTop);
             if (pipeBottom) svg.removeChild(pipeBottom);
         });
+
+        // update lives and score counters:
+        livesText.textContent = `${s.lives}`;
+        scoreText.textContent = `${s.score}`;
     };
 };
 
