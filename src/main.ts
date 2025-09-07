@@ -51,7 +51,42 @@ const Constants = {
     PIPE_VELOCITY: 20,
     GRAVITY: 5,
     JUMP_VELOCITY: -15,
+    BIRD_X_COORD: Viewport.CANVAS_WIDTH * 0.3 - Birb.WIDTH / 2,
 } as const;
+
+// Lazy sequence of random numbers
+type LazySequence<T> = {
+    value: T;
+    next: () => LazySequence<T>;
+};
+
+abstract class RNG {
+    private static m = 0x80000000; // 2^31
+    private static a = 1103515245;
+    private static c = 12345;
+
+    public static hash(seed: number): number {
+        return (RNG.a * seed + RNG.c) % RNG.m;
+    }
+
+    public static scale(hash: number): number {
+        return hash / (RNG.m - 1); // in [0, 1]
+    }
+}
+
+/**
+ * Lazy infinite sequence of random numbers in [-1, 1].
+ * Each step contains the value + a thunk to compute the next step.
+ *
+ * @param seed starting seed
+ */
+function rngSequence(seed: number): LazySequence<number> {
+    const nextHash = RNG.hash(seed);
+    return {
+        value: RNG.scale(nextHash),
+        next: () => rngSequence(nextHash),
+    };
+}
 
 // User input
 
@@ -78,8 +113,11 @@ type State = Readonly<{
     time: number;
     pipes: ReadonlyArray<Pipe>;
     pipesToDelete: ReadonlyArray<Pipe>;
+    pipesPassed: ReadonlyArray<string>;
+    pipesCollided: ReadonlyArray<string>;
     pipeCount: number;
     bird: Bird;
+    rng: LazySequence<number>;
     gameEnd: boolean;
 }>;
 
@@ -92,8 +130,11 @@ const initialState: State = {
     time: 0,
     pipes: [],
     pipesToDelete: [],
+    pipesPassed: [],
+    pipesCollided: [],
     pipeCount: 0,
     bird: initialBird,
+    rng: rngSequence(123),
     gameEnd: false,
 };
 
@@ -106,16 +147,102 @@ const birdTick = (oldBird: Bird): Bird => ({
 // functions to move pipes and prepare them to be deleted when they reach the edge
 const pipesTick = (oldPipes: ReadonlyArray<Pipe>): ReadonlyArray<Pipe> =>
     oldPipes
+        // leave out pipes that have reached the far left of
         .filter(aPipe => aPipe.x >= Viewport.CANVAS_FAR_LEFT)
+
+        // move the pipes
         .map(aPipe => ({
             ...aPipe,
             x: aPipe.x - Constants.PIPE_VELOCITY,
         }));
 
+// filters for pipes that have reached the far left of the canvas and should be deleted
 const checkPipesForDeletion = (
     oldPipes: ReadonlyArray<Pipe>,
 ): ReadonlyArray<Pipe> =>
     oldPipes.filter(aPipe => aPipe.x <= Viewport.CANVAS_FAR_LEFT);
+
+// utilities for pipe collissions
+
+// finds all pipes where the bird is colliding with the bottom pipe:
+const getBottomCollidingPipes = (state: State): ReadonlyArray<Pipe> =>
+    state.pipes.filter(
+        aPipe =>
+            Math.abs(aPipe.x - Constants.BIRD_X_COORD) <
+                0.5 * (Constants.PIPE_WIDTH + Birb.WIDTH) &&
+            state.bird.y >
+                Viewport.CANVAS_HEIGHT *
+                    (aPipe.gap_y + 0.5 * aPipe.gap_height) &&
+            !state.pipesCollided.includes(aPipe.id),
+    );
+
+const getTopCollidingPipes = (state: State): ReadonlyArray<Pipe> =>
+    state.pipes.filter(
+        aPipe =>
+            Math.abs(aPipe.x - Constants.BIRD_X_COORD) <
+                0.5 * (Constants.PIPE_WIDTH + Birb.WIDTH) &&
+            state.bird.y <
+                Viewport.CANVAS_HEIGHT *
+                    (aPipe.gap_y - 0.5 * aPipe.gap_height) &&
+            !state.pipesCollided.includes(aPipe.id),
+    );
+
+// handle collisions with pipes:
+const handlePipeCollissions = (oldState: State): State => {
+    // filter for whether or not touching pipe (including bottom/top of pipe), NOTE: we check if bird already
+    // collided with pipe so that we dont have the same collission over multiple ticks
+    const bottomCollidingPipes = getBottomCollidingPipes(oldState);
+    const topCollidingPipes = getTopCollidingPipes(oldState);
+
+    if (bottomCollidingPipes.length >= 1) {
+        // give bird random velocity upwards
+        const rand = oldState.rng.value;
+
+        const newBird = {
+            ...oldState.bird,
+            velocity: rand * -30,
+        };
+
+        // add ID of the collission to next states pipesCollided
+        const bottomCollideIDs = bottomCollidingPipes.map(aPipe => aPipe.id);
+
+        const newPipesCollided = [
+            ...oldState.pipesCollided,
+            ...bottomCollideIDs,
+        ];
+
+        return {
+            ...oldState,
+            pipesCollided: newPipesCollided,
+            bird: newBird,
+            rng: oldState.rng.next(),
+        };
+    } else if (topCollidingPipes.length >= 1) {
+        // give bird random velocity downwwards
+        const rand = oldState.rng.value;
+
+        const newBird = {
+            ...oldState.bird,
+            velocity: rand * 30,
+        };
+
+        // add ID of the collission to next states pipesCollided
+        const topCollideIDs = topCollidingPipes.map(aPipe => aPipe.id);
+
+        const newPipesCollided = [...oldState.pipesCollided, ...topCollideIDs];
+
+        return {
+            ...oldState,
+            pipesCollided: newPipesCollided,
+            bird: newBird,
+            rng: oldState.rng.next(),
+        };
+    } else {
+        return {
+            ...oldState,
+        };
+    }
+};
 
 /**
  * Updates the state by proceeding with one time step.
@@ -123,14 +250,19 @@ const checkPipesForDeletion = (
  * @param s Current state
  * @returns Updated state
  */
-const tick = (s: State): State => ({
-    time: s.time + Constants.TICK_RATE_MS,
-    pipes: pipesTick(s.pipes),
-    pipesToDelete: checkPipesForDeletion(s.pipes),
-    pipeCount: s.pipeCount,
-    bird: birdTick(s.bird),
-    gameEnd: false,
-});
+const tick = (s: State): State => {
+    const baseMovementApplied = {
+        ...s,
+        time: s.time + Constants.TICK_RATE_MS,
+        pipes: pipesTick(s.pipes),
+        pipesToDelete: checkPipesForDeletion(s.pipes),
+        bird: birdTick(s.bird),
+    };
+
+    const collisionsAdded = handlePipeCollissions(baseMovementApplied);
+
+    return collisionsAdded;
+};
 
 // Rendering (side effects)
 
@@ -207,7 +339,7 @@ const render = (): ((s: State) => void) => {
         const createBirdView = () => {
             const bird = createSvgElement(svg.namespaceURI, "image", {
                 href: "assets/birb.png",
-                x: `${Viewport.CANVAS_WIDTH * 0.3 - Birb.WIDTH / 2}`,
+                x: `${Constants.BIRD_X_COORD}`,
                 y: `${Viewport.CANVAS_HEIGHT / 2 - Birb.HEIGHT / 2}`,
                 width: `${Birb.WIDTH}`,
                 height: `${Birb.HEIGHT}`,
