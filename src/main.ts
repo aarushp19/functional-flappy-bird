@@ -37,6 +37,7 @@ import { fromFetch } from "rxjs/fetch";
 const Viewport = {
     CANVAS_WIDTH: 600,
     CANVAS_HEIGHT: 400,
+    CANVAS_FAR_LEFT: 0,
 } as const;
 
 const Birb = {
@@ -46,9 +47,10 @@ const Birb = {
 
 const Constants = {
     PIPE_WIDTH: 50,
-    TICK_RATE_MS: 50, // Might need to change this!
-    INITIAL_X: 150,
-    PIPE_VELOCITY: 10,
+    TICK_RATE_MS: 100, // Might need to change this!
+    PIPE_VELOCITY: 20,
+    GRAVITY: 5,
+    JUMP_VELOCITY: -15,
 } as const;
 
 // User input
@@ -66,19 +68,54 @@ type Pipe = Readonly<{
     x: number;
 }>;
 
+// Bird object:
+type Bird = Readonly<{
+    y: number;
+    velocity: number;
+}>;
+
 type State = Readonly<{
     time: number;
     pipes: ReadonlyArray<Pipe>;
+    pipesToDelete: ReadonlyArray<Pipe>;
     pipeCount: number;
+    bird: Bird;
     gameEnd: boolean;
 }>;
+
+const initialBird: Bird = {
+    y: Viewport.CANVAS_HEIGHT / 2 - Birb.HEIGHT / 2,
+    velocity: 0,
+};
 
 const initialState: State = {
     time: 0,
     pipes: [],
+    pipesToDelete: [],
     pipeCount: 0,
+    bird: initialBird,
     gameEnd: false,
 };
+
+// passage of time for the bird:
+const birdTick = (oldBird: Bird): Bird => ({
+    y: oldBird.y + oldBird.velocity,
+    velocity: oldBird.velocity + Constants.GRAVITY,
+});
+
+// functions to move pipes and prepare them to be deleted when they reach the edge
+const pipesTick = (oldPipes: ReadonlyArray<Pipe>): ReadonlyArray<Pipe> =>
+    oldPipes
+        .filter(aPipe => aPipe.x >= Viewport.CANVAS_FAR_LEFT)
+        .map(aPipe => ({
+            ...aPipe,
+            x: aPipe.x - Constants.PIPE_VELOCITY,
+        }));
+
+const checkPipesForDeletion = (
+    oldPipes: ReadonlyArray<Pipe>,
+): ReadonlyArray<Pipe> =>
+    oldPipes.filter(aPipe => aPipe.x <= Viewport.CANVAS_FAR_LEFT);
 
 /**
  * Updates the state by proceeding with one time step.
@@ -88,11 +125,10 @@ const initialState: State = {
  */
 const tick = (s: State): State => ({
     time: s.time + Constants.TICK_RATE_MS,
-    pipes: s.pipes.map(aPipe => ({
-        ...aPipe,
-        x: aPipe.x - Constants.PIPE_VELOCITY,
-    })),
+    pipes: pipesTick(s.pipes),
+    pipesToDelete: checkPipesForDeletion(s.pipes),
     pipeCount: s.pipeCount,
+    bird: birdTick(s.bird),
     gameEnd: false,
 });
 
@@ -168,14 +204,20 @@ const render = (): ((s: State) => void) => {
      */
     return (s: State) => {
         // Add birb to the main grid canvas
-        const birdImg = createSvgElement(svg.namespaceURI, "image", {
-            href: "assets/birb.png",
-            x: `${Viewport.CANVAS_WIDTH * 0.3 - Birb.WIDTH / 2}`,
-            y: `${Viewport.CANVAS_HEIGHT / 2 - Birb.HEIGHT / 2}`,
-            width: `${Birb.WIDTH}`,
-            height: `${Birb.HEIGHT}`,
-        });
-        svg.appendChild(birdImg);
+        const createBirdView = () => {
+            const bird = createSvgElement(svg.namespaceURI, "image", {
+                href: "assets/birb.png",
+                x: `${Viewport.CANVAS_WIDTH * 0.3 - Birb.WIDTH / 2}`,
+                y: `${Viewport.CANVAS_HEIGHT / 2 - Birb.HEIGHT / 2}`,
+                width: `${Birb.WIDTH}`,
+                height: `${Birb.HEIGHT}`,
+            });
+            bird.setAttribute("id", "bird");
+            svg.appendChild(bird);
+        };
+
+        const bird = svg.getElementById("bird") || createBirdView();
+        bird.setAttribute("y", `${s.bird.y}`);
 
         // each of the pipes are rendered:
         s.pipes.forEach(aPipe => {
@@ -217,8 +259,22 @@ const render = (): ((s: State) => void) => {
                 createPipeBottomView();
             pipeBottom.setAttribute("x", `${aPipe.x}`);
         });
+
+        // delete pipes that require deletion:
+        s.pipesToDelete.forEach(aPipe => {
+            const pipeTop = document.getElementById(`${aPipe.id}top`);
+            const pipeBottom = document.getElementById(`${aPipe.id}bottom`);
+
+            if (pipeTop) svg.removeChild(pipeTop);
+            if (pipeBottom) svg.removeChild(pipeBottom);
+        });
     };
 };
+
+const jump = (oldBird: Bird): Bird => ({
+    ...oldBird,
+    velocity: Constants.JUMP_VELOCITY,
+});
 
 export const state$ = (csvContents: string): Observable<State> => {
     // parse CSV
@@ -238,9 +294,18 @@ export const state$ = (csvContents: string): Observable<State> => {
 
     /** User input */
 
-    const key$ = fromEvent<KeyboardEvent>(document, "keypress");
+    const key$ = fromEvent<KeyboardEvent>(document, "keydown");
     const fromKey = (keyCode: Key) =>
-        key$.pipe(filter(({ code }) => code === keyCode));
+        key$.pipe(
+            filter(e => e.code === keyCode && !e.repeat),
+            map(
+                () =>
+                    (s: State): State => ({
+                        ...s,
+                        bird: jump(s.bird),
+                    }),
+            ),
+        );
 
     // /** Determines the rate of time steps */
     // const tick$ = interval(Constants.TICK_RATE_MS);
@@ -272,7 +337,7 @@ export const state$ = (csvContents: string): Observable<State> => {
     );
 
     /** Merge both reducer streams into one */
-    return merge(tick$, spawn$).pipe(
+    return merge(tick$, spawn$, fromKey("Space")).pipe(
         scan((s, reducer) => reducer(s), initialState),
     );
 };
