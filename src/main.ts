@@ -30,6 +30,8 @@ import {
     pipe,
     merge,
     takeWhile,
+    startWith,
+    exhaustMap,
 } from "rxjs";
 import { fromFetch } from "rxjs/fetch";
 
@@ -499,6 +501,13 @@ const render = (): ((s: State) => void) => {
 
         if (s.gameEnd) {
             show(gameOver);
+            s.pipes.forEach(aPipe => {
+                const pipeTop = document.getElementById(`${aPipe.id}top`);
+                const pipeBottom = document.getElementById(`${aPipe.id}bottom`);
+
+                if (pipeTop) svg.removeChild(pipeTop);
+                if (pipeBottom) svg.removeChild(pipeBottom);
+            });
         } else {
             hide(gameOver);
         }
@@ -598,12 +607,13 @@ if (typeof window !== "undefined") {
     );
 
     // Observable: wait for first user click
-    const click$ = fromEvent(document.body, "mousedown").pipe(take(1));
+    const click$ = fromEvent(document.body, "mousedown");
 
     csv$.pipe(
         switchMap(contents =>
-            // On click - start the game
-            click$.pipe(switchMap(() => state$(contents))),
+            // Start a game on the first click; ignore further clicks
+            // until the current game (state$) completes on gameEnd.
+            click$.pipe(exhaustMap(() => state$(contents))),
         ),
     ).subscribe(render());
 }
