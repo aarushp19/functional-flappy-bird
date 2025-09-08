@@ -274,13 +274,14 @@ const handlePipeCollissions = (oldState: State): State => {
 
 const handleCanvasCollissions = (oldState: State): State => {
     // collisions with top of canvas
-    if (oldState.bird.y + Birb.HEIGHT < Viewport.CANVAS_TOP) {
+    if (oldState.bird.y < Viewport.CANVAS_TOP) {
         // give bird random velocity downwards
         const rand = oldState.rng.value;
 
         const newBird = {
             ...oldState.bird,
-            velocity: rand * 15,
+            y: Viewport.CANVAS_TOP + Birb.HEIGHT,
+            velocity: rand * 30,
         };
 
         return {
@@ -297,6 +298,7 @@ const handleCanvasCollissions = (oldState: State): State => {
 
         const newBird = {
             ...oldState.bird,
+            y: Viewport.CANVAS_HEIGHT - Birb.HEIGHT,
             velocity: rand * -30,
         };
 
@@ -611,7 +613,7 @@ if (typeof window !== "undefined") {
 
     csv$.pipe(
         switchMap(contents =>
-            // Start a game on the first click; ignore further clicks
+            // start a game on the first click, ignore further clicks
             // until the current game (state$) completes on gameEnd.
             click$.pipe(exhaustMap(() => state$(contents))),
         ),
