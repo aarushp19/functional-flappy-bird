@@ -145,7 +145,7 @@ const initialState: State = {
     bird: initialBird,
     lives: Constants.NUM_LIVES,
     score: 0,
-    rng: rngSequence(1234),
+    rng: rngSequence(4312),
     gameEnd: false,
 };
 
