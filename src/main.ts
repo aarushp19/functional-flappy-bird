@@ -29,6 +29,7 @@ import {
     timer,
     pipe,
     merge,
+    takeWhile,
 } from "rxjs";
 import { fromFetch } from "rxjs/fetch";
 
@@ -113,6 +114,7 @@ type Bird = Readonly<{
 
 type State = Readonly<{
     time: number;
+    totalNumPipes: number;
     pipes: ReadonlyArray<Pipe>;
     pipesToDelete: ReadonlyArray<Pipe>;
     pipesPassed: ReadonlyArray<string>;
@@ -132,6 +134,7 @@ const initialBird: Bird = {
 
 const initialState: State = {
     time: 0,
+    totalNumPipes: 0,
     pipes: [],
     pipesToDelete: [],
     pipesPassed: [],
@@ -249,8 +252,7 @@ const handlePipeCollissions = (oldState: State): State => {
         // update score if pipe behind bird but not collided with
         const pipesDodged = oldState.pipes.filter(
             aPipe =>
-                aPipe.x - Constants.BIRD_X_COORD <
-                    0.5 * (Constants.PIPE_WIDTH + Birb.WIDTH) &&
+                aPipe.x - Constants.BIRD_X_COORD < -Birb.WIDTH &&
                 !oldState.pipesCollided.includes(aPipe.id) &&
                 !oldState.pipesPassed.includes(aPipe.id),
         );
@@ -309,6 +311,25 @@ const handleCanvasCollissions = (oldState: State): State => {
     }
 };
 
+const checkGameOver = (oldState: State): State => {
+    // game over if all pipes passed or if out of lives
+    if (
+        (oldState.pipesCollided.length + oldState.pipesPassed.length >=
+            oldState.totalNumPipes &&
+            oldState.pipesCollided.length + oldState.pipesPassed.length > 0) ||
+        oldState.lives <= 0
+    ) {
+        return {
+            ...oldState,
+            gameEnd: true,
+        };
+    } else {
+        return {
+            ...oldState,
+        };
+    }
+};
+
 /**
  * Updates the state by proceeding with one time step.
  *
@@ -329,7 +350,10 @@ const tick = (s: State): State => {
     const canvasCollissionsAdded =
         handleCanvasCollissions(pipeCollissionsAdded);
 
-    return canvasCollissionsAdded;
+    const gameOverChecked = checkGameOver(canvasCollissionsAdded);
+
+    console.log(gameOverChecked);
+    return gameOverChecked;
 };
 
 // Rendering (side effects)
@@ -472,6 +496,12 @@ const render = (): ((s: State) => void) => {
         // update lives and score counters:
         livesText.textContent = `${s.lives}`;
         scoreText.textContent = `${s.score}`;
+
+        if (s.gameEnd) {
+            show(gameOver);
+        } else {
+            hide(gameOver);
+        }
     };
 };
 
@@ -512,9 +542,6 @@ export const state$ = (csvContents: string): Observable<State> => {
         );
 
     // /** Determines the rate of time steps */
-    // const tick$ = interval(Constants.TICK_RATE_MS);
-
-    // return tick$.pipe(scan((s: State) => tick(s), initialState));
 
     const tick$ = interval(Constants.TICK_RATE_MS).pipe(
         map(
@@ -534,6 +561,7 @@ export const state$ = (csvContents: string): Observable<State> => {
                         ...s,
                         pipes: [...s.pipes, newPipe], // append this pipe
                         pipeCount: s.pipeCount + 1,
+                        totalNumPipes: allPipes.length,
                     };
                 }),
             ),
@@ -543,6 +571,7 @@ export const state$ = (csvContents: string): Observable<State> => {
     /** Merge both reducer streams into one */
     return merge(tick$, spawn$, fromKey("Space")).pipe(
         scan((s, reducer) => reducer(s), initialState),
+        takeWhile(s => !s.gameEnd, true),
     );
 };
 
