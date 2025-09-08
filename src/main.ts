@@ -552,8 +552,6 @@ export const state$ = (csvContents: string): Observable<State> => {
             ),
         );
 
-    // /** Determines the rate of time steps */
-
     const tick$ = interval(Constants.TICK_RATE_MS).pipe(
         map(
             () =>
@@ -562,7 +560,7 @@ export const state$ = (csvContents: string): Observable<State> => {
         ), // turn each number into a reducer
     );
 
-    /** Pipe spawn reducer stream */
+    // Pipe spawn reducer stream
     const spawn$ = from(allPipes).pipe(
         mergeMap(aPipe =>
             timer(aPipe.time * 1000).pipe(
@@ -611,11 +609,12 @@ if (typeof window !== "undefined") {
     // Observable: wait for first user click
     const click$ = fromEvent(document.body, "mousedown");
 
-    csv$.pipe(
+    const game$: Observable<State> = csv$.pipe(
         switchMap(contents =>
-            // start a game on the first click, ignore further clicks
-            // until the current game (state$) completes on gameEnd.
+            // start a game on the first click, ignore further clicks til game ends
             click$.pipe(exhaustMap(() => state$(contents))),
         ),
-    ).subscribe(render());
+    );
+
+    game$.subscribe(render());
 }
